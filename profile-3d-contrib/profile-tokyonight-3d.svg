@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 850" width="1280" height="850" role="img" aria-label="3D Contribution Graph Initializing">
+  <rect width="1280" height="850" rx="12" fill="#1A1B27"/>
+  <rect x="20" y="20" width="1240" height="810" rx="10" fill="none" stroke="#292E42" stroke-width="2"/>
+  <text x="640" y="405" text-anchor="middle" fill="#70A5FD" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="28" font-weight="600">
+    3D CONTRIBUTION TELEMETRY
+  </text>
+  <text x="640" y="450" text-anchor="middle" fill="#A9B1D6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18">
+    Initializing via GitHub Actions — refreshes automatically on first push
+  </text>
+</svg>

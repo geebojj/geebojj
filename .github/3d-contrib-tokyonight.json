@@ -1,0 +1,17 @@
+{
+  "type": "normal",
+  "backgroundColor": "#1A1B27",
+  "foregroundColor": "#C0CAF5",
+  "strongColor": "#70A5FD",
+  "weakColor": "#7982A9",
+  "radarColor": "#BF91F3",
+  "growingAnimation": true,
+  "fileName": "profile-tokyonight-3d.svg",
+  "contribColors": [
+    "#24283B",
+    "#2E4C80",
+    "#3D6FB8",
+    "#70A5FD",
+    "#38BDAE"
+  ]
+}
