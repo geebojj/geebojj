@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:1A1B27,50:24283B,100:70A5FD&height=200&section=header&text=Glenn%20N.%20Galvo&fontSize=42&fontColor=C0CAF5&animation=fadeIn&fontAlignY=38&desc=IT%20Developer%20%E2%80%A2%20Python%20%E2%80%A2%20PHP%20%E2%80%A2%20Web%20%26%20APIs&descAlignY=58&descSize=16&descColor=70A5FD" width="100%" alt="Glenn N. Galvo Banner" />
+  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:1A1B27,50:24283B,100:70A5FD&height=200&section=header&text=Glenn%20N.%20Galvo&fontSize=42&fontColor=C0CAF5&animation=fadeIn&fontAlignY=38&desc=IT%20Developer%20%E2%80%A2%20Python%20%E2%80%A2%20PHP%20%E2%80%A2%20Web%20%2F%20APIs&descAlignY=58&descSize=16" width="100%" alt="Glenn N. Galvo Banner" />
 
   <a href="https://github.com/geebojj">
     <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=600&size=18&duration=3200&pause=1000&color=38BDAE&center=true&vCenter=true&width=680&height=36&lines=whoami+%E2%86%92+geebojj+%7C+IT+Builder+%26+Problem+Solver;stack+%E2%86%92+Python+%E2%80%A2+PHP+%E2%80%A2+JavaScript+%E2%80%A2+HTML%2FCSS;focus+%E2%86%92+APIs%2C+CLI+Tooling+%26+Web+Systems" alt="Typing Telemetry" />
