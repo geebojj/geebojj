@@ -34,6 +34,9 @@ jobs:
           USERNAME: ${{ github.repository_owner }}
           SETTING_JSON: .github/3d-contrib-tokyonight.json
 
+      - name: Remove public-only language pie from 3D SVG
+        run: python3 scripts/update_neofetch.py --strip-3d-pie
+
       - name: Commit and push updated 3D graph
         run: |
           git config user.name "github-actions[bot]"

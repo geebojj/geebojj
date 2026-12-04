@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1006 134" width="1006" height="134" role="img" aria-label="Top Languages Across All Repositories">
+  <defs>
+    <clipPath id="langBarClip">
+      <rect x="24.0" y="54.0" width="958.0" height="12.0" rx="6"/>
+    </clipPath>
+  </defs>
+  <style>
+    .sans { font-family: "Segoe UI", ui-sans-serif, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  </style>
+  <rect x="1" y="1" width="1004" height="132" rx="10" fill="#1A1B27" stroke="#292E42" stroke-width="1.5"/>
+  <text x="24" y="34" class="sans" font-size="18" font-weight="700" fill="#70A5FD">Top Languages</text>
+  <text x="982" y="33" text-anchor="end" class="mono" font-size="11" fill="#38BDAE">18 repos · by code bytes</text>
+  <g clip-path="url(#langBarClip)">
+    <rect x="24.0" y="54.0" width="958.0" height="12.0" fill="#292E42"/>
+  </g>
+  
+</svg>

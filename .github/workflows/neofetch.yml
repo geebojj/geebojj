@@ -42,7 +42,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add dark_mode.svg light_mode.svg streak.svg productive_time.svg cache/
+          git add dark_mode.svg light_mode.svg streak.svg productive_time.svg languages.svg cache/
           if ! git diff --cached --quiet; then
             git commit -m "chore(telemetry): update neofetch, streak, and hourly stats"
             for i in 1 2 3; do

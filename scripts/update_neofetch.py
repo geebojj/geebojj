@@ -10,6 +10,7 @@ import json
 import math
 import os
 import pathlib
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +24,18 @@ CACHE_FILE = ROOT / "cache" / "loc_cache.json"
 NEOFETCH_SVGS = (ROOT / "dark_mode.svg", ROOT / "light_mode.svg")
 STREAK_SVG = ROOT / "streak.svg"
 PRODUCTIVE_SVG = ROOT / "productive_time.svg"
+LANGUAGES_SVG = ROOT / "languages.svg"
+CONTRIB_3D_SVG = ROOT / "profile-3d-contrib" / "profile-tokyonight-3d.svg"
+LANG_COLORS = {
+    "JavaScript": "#F1E05A",
+    "Python": "#3572A5",
+    "HTML": "#E34C26",
+    "CSS": "#563D7C",
+    "PHP": "#4F5D95",
+    "TypeScript": "#3178C6",
+    "Shell": "#89E051",
+    "PowerShell": "#012456",
+}
 SVG_NS = "http://www.w3.org/2000/svg"
 ET.register_namespace("", SVG_NS)
 
@@ -337,12 +350,20 @@ def manila_hour(iso_timestamp: str | None) -> int | None:
     return dt.datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00")).astimezone(MANILA_TZ).hour
 
 
-def fetch_repo_loc_graphql(token: str, name_with_owner: str, user_id: str) -> tuple[int, int, list[int]]:
-    """Sum additions, deletions, and Asia/Manila commit hours authored by user_id via GraphQL."""
+def fetch_repo_loc_graphql(
+    token: str, name_with_owner: str, user_id: str
+) -> tuple[int, int, list[int], dict[str, dict[str, str | int]]]:
+    """Sum additions, deletions, Asia/Manila commit hours, and repo languages via GraphQL."""
     owner, repo = name_with_owner.split("/", 1)
     query = """
     query($owner: String!, $repo: String!, $cursor: String) {
       repository(owner: $owner, name: $repo) {
+        languages(first: 10, orderBy: {field: SIZE, direction: DESC}) {
+          edges {
+            size
+            node { name color }
+          }
+        }
         defaultBranchRef {
           target {
             ... on Commit {
@@ -363,9 +384,18 @@ def fetch_repo_loc_graphql(token: str, name_with_owner: str, user_id: str) -> tu
     additions = 0
     deletions = 0
     hours = [0] * 24
+    langs: dict[str, dict[str, str | int]] = {}
     cursor = None
     while True:
-        branch = graphql(token, query, {"owner": owner, "repo": repo, "cursor": cursor})["repository"]["defaultBranchRef"]
+        repo_data = graphql(token, query, {"owner": owner, "repo": repo, "cursor": cursor})["repository"]
+        if cursor is None:
+            for edge in (repo_data.get("languages") or {}).get("edges", []):
+                node = edge["node"]
+                langs[node["name"]] = {
+                    "size": int(edge["size"]),
+                    "color": node.get("color") or LANG_COLORS.get(node["name"], "#70A5FD"),
+                }
+        branch = repo_data["defaultBranchRef"]
         if not branch:
             break
         history = branch["target"]["history"]
@@ -380,14 +410,21 @@ def fetch_repo_loc_graphql(token: str, name_with_owner: str, user_id: str) -> tu
         if not history["pageInfo"]["hasNextPage"]:
             break
         cursor = history["pageInfo"]["endCursor"]
-    return additions, deletions, hours
+    return additions, deletions, hours, langs
 
 
-def fetch_repo_loc_rest(name_with_owner: str, username: str, token: str | None = None) -> tuple[int, int, list[int]]:
-    """Fallback REST LOC & commit-hour counter across commits authored by username."""
+def fetch_repo_loc_rest(
+    name_with_owner: str, username: str, token: str | None = None
+) -> tuple[int, int, list[int], dict[str, dict[str, str | int]]]:
+    """Fallback REST LOC, commit-hour, and language-byte counter."""
     additions = 0
     deletions = 0
     hours = [0] * 24
+    raw_langs = http_json(f"{REST_API}/repos/{name_with_owner}/languages", token=token)
+    langs = {
+        name: {"size": int(sz), "color": LANG_COLORS.get(name, "#70A5FD")}
+        for name, sz in (raw_langs.items() if isinstance(raw_langs, dict) else [])
+    }
     page = 1
     author = urllib.parse.quote(username)
     while True:
@@ -408,7 +445,7 @@ def fetch_repo_loc_rest(name_with_owner: str, username: str, token: str | None =
         if len(commits) < 100:
             break
         page += 1
-    return additions, deletions, hours
+    return additions, deletions, hours, langs
 
 
 def repo_key(name: str) -> str:
@@ -423,7 +460,7 @@ def display_label(name: str, is_private: bool | None) -> str:
 
 def fetch_repo_loc(
     token: str | None, name_with_owner: str, user_id: str | None, username: str, label: str
-) -> tuple[int, int, list[int]] | None:
+) -> tuple[int, int, list[int], dict[str, dict[str, str | int]]] | None:
     """Try GraphQL first, falling back cleanly to REST if scoped out."""
     if token and user_id:
         try:
@@ -440,7 +477,7 @@ def fetch_repo_loc(
             return fetch_repo_loc_rest(name_with_owner, username, token=auth)
         except RuntimeError as exc:
             if "HTTP 409" in str(exc):
-                return 0, 0, [0] * 24
+                return 0, 0, [0] * 24, {}
             if "HTTP 403" in str(exc) and auth is not None:
                 continue
             print(f"Skipping LOC for {label}: {exc}")
@@ -461,8 +498,8 @@ def save_cache(cache: dict) -> None:
 
 def compute_loc_and_hours(
     token: str | None, repos: list[dict], user_id: str | None, username: str
-) -> tuple[int, int, list[int], bool]:
-    """Compute cached additions, deletions, and Asia/Manila commit-hour distribution."""
+) -> tuple[int, int, list[int], dict[str, dict[str, str | int]], bool]:
+    """Compute cached additions, deletions, commit hours, and byte-weighted languages."""
     cache = load_cache()
     legacy_keys = [k for k in cache if "/" in k]
     dirty = bool(legacy_keys)
@@ -472,6 +509,7 @@ def compute_loc_and_hours(
     total_add = 0
     total_del = 0
     total_hours = [0] * 24
+    total_langs: dict[str, dict[str, str | int]] = {}
     partial = False
 
     for repo in repos:
@@ -486,26 +524,35 @@ def compute_loc_and_hours(
         stamp = f"c:{commit_total}" if commit_total > 0 else f"p:{pushed_at}"
 
         cached = cache.get(key)
-        if cached and cached.get("stamp") == stamp and "hours" in cached and (commit_total > 0 or pushed_at):
-            add, dele, hrs = cached["additions"], cached["deletions"], cached["hours"]
+        if (
+            cached
+            and cached.get("stamp") == stamp
+            and "hours" in cached
+            and "langs" in cached
+            and (commit_total > 0 or pushed_at)
+        ):
+            add, dele, hrs, langs = cached["additions"], cached["deletions"], cached["hours"], cached["langs"]
         else:
             res = fetch_repo_loc(token, name, user_id, username, label)
             if res is None:
                 partial = True
                 continue
-            add, dele, hrs = res
+            add, dele, hrs, langs = res
             if commit_total > 0 or pushed_at or (add == 0 and dele == 0):
-                cache[key] = {"stamp": stamp, "additions": add, "deletions": dele, "hours": hrs}
+                cache[key] = {"stamp": stamp, "additions": add, "deletions": dele, "hours": hrs, "langs": langs}
                 dirty = True
         print(f"LOC {label}: +{add:,} / -{dele:,} ({sum(hrs)} commits)")
         total_add += add
         total_del += dele
         for i in range(24):
             total_hours[i] += int(hrs[i])
+        for lname, linfo in langs.items():
+            entry = total_langs.setdefault(lname, {"size": 0, "color": linfo.get("color", "#70A5FD")})
+            entry["size"] = int(entry["size"]) + int(linfo["size"])
 
     if dirty:
         save_cache(cache)
-    return total_add, total_del, total_hours, partial
+    return total_add, total_del, total_hours, total_langs, partial
 
 
 def set_tspan(root: ET.Element, element_id: str, text: str) -> None:
@@ -678,7 +725,90 @@ def render_productive_time_svg(hours: list[int], repo_count: int) -> str:
 '''
 
 
+def render_languages_svg(lang_map: dict[str, dict[str, str | int]], repo_count: int) -> str:
+    """Render a 1006x130 Tokyo Night Top Languages SVG across all accessible repos."""
+    ranked = sorted(
+        ((name, int(info["size"]), str(info["color"])) for name, info in lang_map.items() if int(info["size"]) > 0),
+        key=lambda x: -x[1],
+    )
+    total_bytes = sum(sz for _, sz, _ in ranked)
+    top = ranked[:5]
+    other_bytes = sum(sz for _, sz, _ in ranked[5:])
+    if other_bytes > 0:
+        top.append(("Other", other_bytes, "#6E7681"))
+
+    bar_x = 24.0
+    bar_y = 54.0
+    bar_w = 958.0
+    bar_h = 12.0
+
+    segments = []
+    legends = []
+    if total_bytes > 0:
+        cur_x = bar_x
+        for i, (name, sz, color) in enumerate(top):
+            pct = (sz / total_bytes) * 100.0
+            seg_w = (bar_x + bar_w - cur_x) if i == len(top) - 1 else (sz / total_bytes) * bar_w
+            segments.append(
+                f'<rect x="{cur_x:.2f}" y="{bar_y:.1f}" width="{max(1.0, seg_w):.2f}" height="{bar_h:.1f}" fill="{html.escape(color)}">'
+                f'<title>{html.escape(name)}: {pct:.1f}%</title></rect>'
+            )
+            cur_x += seg_w
+
+            lx = 24 + i * 160
+            legends.append(
+                f'<circle cx="{lx + 6}" cy="96" r="5" fill="{html.escape(color)}"/>'
+                f'<text x="{lx + 18}" y="100" class="sans" font-size="13" font-weight="600" fill="#C0CAF5">{html.escape(name)}</text>'
+                f'<text x="{lx + 18}" y="116" class="mono" font-size="11" fill="#7982A9">{pct:.1f}%</text>'
+            )
+    else:
+        segments.append(f'<rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="{bar_h}" fill="#292E42"/>')
+
+    subtitle = html.escape(f"{repo_count} repos · by code bytes")
+    return f'''<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1006 134" width="1006" height="134" role="img" aria-label="Top Languages Across All Repositories">
+  <defs>
+    <clipPath id="langBarClip">
+      <rect x="{bar_x}" y="{bar_y}" width="{bar_w}" height="{bar_h}" rx="6"/>
+    </clipPath>
+  </defs>
+  <style>
+    .sans {{ font-family: "Segoe UI", ui-sans-serif, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; }}
+    .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
+  </style>
+  <rect x="1" y="1" width="1004" height="132" rx="10" fill="#1A1B27" stroke="#292E42" stroke-width="1.5"/>
+  <text x="24" y="34" class="sans" font-size="18" font-weight="700" fill="#70A5FD">Top Languages</text>
+  <text x="982" y="33" text-anchor="end" class="mono" font-size="11" fill="#38BDAE">{subtitle}</text>
+  <g clip-path="url(#langBarClip)">
+    {''.join(segments)}
+  </g>
+  {''.join(legends)}
+</svg>
+'''
+
+
+def strip_3d_pie(svg_path: pathlib.Path = CONTRIB_3D_SVG) -> bool:
+    """Remove the public-only bottom-left language pie group from the 3D contribution SVG."""
+    if not svg_path.exists():
+        return False
+    tree = ET.parse(svg_path)
+    root = tree.getroot()
+    removed = False
+    for child in list(root):
+        if child.tag.endswith("g") and child.get("transform", "").startswith("translate(40, 520)"):
+            root.remove(child)
+            removed = True
+    if removed:
+        tree.write(svg_path, encoding="utf-8", xml_declaration=True)
+    return removed
+
+
 def main() -> None:
+    if "--strip-3d-pie" in sys.argv:
+        changed = strip_3d_pie()
+        print(f"strip_3d_pie: {'removed' if changed else 'not present'}")
+        return
+
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if not token:
         raise SystemExit("GITHUB_TOKEN environment variable is required.")
@@ -698,7 +828,9 @@ def main() -> None:
     print(f"Owned repositories: {len(owned_repos)} ({len(owned_repos) - priv_count} public, {priv_count} private)")
 
     commits, streak = fetch_contribution_calendar(token, username, user["createdAt"], use_viewer)
-    loc_add, loc_del, total_hours, loc_partial = compute_loc_and_hours(token, all_repos, user["id"], username)
+    loc_add, loc_del, total_hours, total_langs, loc_partial = compute_loc_and_hours(
+        token, all_repos, user["id"], username
+    )
     if owned_scoped or all_scoped:
         print("::notice::Running with repo-scoped token (public fallback). Ensure PROFILE_TOKEN has All repositories access.")
 
@@ -722,6 +854,7 @@ def main() -> None:
     STREAK_SVG.write_text(render_streak_svg(commits, streak), encoding="utf-8")
     if not loc_partial:
         PRODUCTIVE_SVG.write_text(render_productive_time_svg(total_hours, len(all_repos)), encoding="utf-8")
+        LANGUAGES_SVG.write_text(render_languages_svg(total_langs, len(all_repos)), encoding="utf-8")
 
     print(f"Updated telemetry SVGs for {username}: {stats}, streak={streak}, total_hourly_commits={sum(total_hours)}")
 

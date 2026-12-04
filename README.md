@@ -36,6 +36,11 @@
   </tr>
   <tr>
     <td colspan="2" align="center">
+      <img src="./languages.svg" width="100%" alt="Top Languages Across All Repos" />
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
       <img src="./profile-3d-contrib/profile-tokyonight-3d.svg" width="100%" alt="3D Isometric Contribution Graph" />
     </td>
   </tr>
