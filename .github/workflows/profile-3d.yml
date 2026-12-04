@@ -2,7 +2,7 @@ name: GitHub-Profile-3D-Contrib
 
 on:
   schedule:
-    - cron: "0 18 * * *" # 02:00 UTC+8 daily
+    - cron: "10 18 * * *" # 02:10 UTC+8 daily
   workflow_dispatch:
   push:
     branches:
@@ -11,6 +11,10 @@ on:
       - "README.md"
       - ".github/workflows/profile-3d.yml"
       - ".github/3d-contrib-tokyonight.json"
+
+concurrency:
+  group: telemetry-write-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -37,5 +41,9 @@ jobs:
           git add profile-3d-contrib/
           if ! git diff --cached --quiet; then
             git commit -m "chore(telemetry): update 3D contribution graph"
-            git push
+            for i in 1 2 3; do
+              git pull --rebase origin main && git push && exit 0
+              sleep 3
+            done
+            exit 1
           fi
