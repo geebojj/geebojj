@@ -1,4 +1,4 @@
-"""Update dark_mode.svg and light_mode.svg with live GitHub GraphQL telemetry."""
+"""Update dark_mode.svg and light_mode.svg with live GitHub GraphQL/REST telemetry."""
 
 from __future__ import annotations
 
@@ -8,10 +8,12 @@ import json
 import os
 import pathlib
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-GRAPHQL_URL = "https://api.github.com/graphql"
+REST_API = "https://api.github.com"
+GRAPHQL_URL = f"{REST_API}/graphql"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CACHE_FILE = ROOT / "cache" / "loc_cache.json"
 SVG_FILES = (ROOT / "dark_mode.svg", ROOT / "light_mode.svg")
@@ -19,32 +21,37 @@ SVG_NS = "http://www.w3.org/2000/svg"
 ET.register_namespace("", SVG_NS)
 
 
-def graphql(token: str, query: str, variables: dict) -> dict:
-    """Execute a GitHub GraphQL v4 query using stdlib urllib."""
-    payload = json.dumps({"query": query, "variables": variables}).encode("utf-8")
-    req = urllib.request.Request(
-        GRAPHQL_URL,
-        data=payload,
-        headers={
-            "Authorization": f"bearer {token}",
-            "Content-Type": "application/json",
-            "User-Agent": "geebojj-neofetch-telemetry",
-        },
-        method="POST",
-    )
+def http_json(url: str, token: str | None = None, payload: dict | None = None) -> dict | list:
+    """Perform a GET or POST JSON request against GitHub APIs."""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "geebojj-neofetch-telemetry",
+    }
+    if token:
+        headers["Authorization"] = f"bearer {token}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
+            return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"GraphQL HTTP {exc.code}: {detail}") from exc
-    if "errors" in body:
+        raise RuntimeError(f"GitHub HTTP {exc.code}: {detail}") from exc
+
+
+def graphql(token: str, query: str, variables: dict) -> dict:
+    """Execute a GitHub GraphQL v4 query."""
+    body = http_json(GRAPHQL_URL, token=token, payload={"query": query, "variables": variables})
+    if isinstance(body, dict) and "errors" in body:
         raise RuntimeError(f"GraphQL error: {body['errors']}")
     return body["data"]
 
 
 def format_uptime(created_iso: str, now: dt.datetime | None = None) -> str:
-    """Compute human-readable account uptime (years, months, days) without extra deps."""
+    """Compute human-readable account uptime (years, months, days)."""
     start = dt.datetime.fromisoformat(created_iso.replace("Z", "+00:00")).date()
     today = (now or dt.datetime.now(dt.timezone.utc)).date()
 
@@ -143,8 +150,8 @@ def fetch_repositories(token: str, username: str, affiliations: list[str]) -> li
     return nodes
 
 
-def fetch_repo_loc(token: str, name_with_owner: str, user_id: str) -> tuple[int, int]:
-    """Sum additions and deletions authored by user_id across a repository's default branch."""
+def fetch_repo_loc_graphql(token: str, name_with_owner: str, user_id: str) -> tuple[int, int]:
+    """Sum additions and deletions authored by user_id via GraphQL."""
     owner, repo = name_with_owner.split("/", 1)
     query = """
     query($owner: String!, $repo: String!, $cursor: String) {
@@ -184,6 +191,54 @@ def fetch_repo_loc(token: str, name_with_owner: str, user_id: str) -> tuple[int,
     return additions, deletions
 
 
+def fetch_repo_loc_rest(name_with_owner: str, username: str, token: str | None = None) -> tuple[int, int]:
+    """Fallback for GITHUB_TOKEN on public repos where GraphQL repository() is scoped out."""
+    additions = 0
+    deletions = 0
+    page = 1
+    author = urllib.parse.quote(username)
+    while True:
+        url = f"{REST_API}/repos/{name_with_owner}/commits?author={author}&per_page=100&page={page}"
+        commits = http_json(url, token=token)
+        if not commits:
+            break
+        for entry in commits:
+            sha = entry["sha"]
+            detail = http_json(f"{REST_API}/repos/{name_with_owner}/commits/{sha}", token=token)
+            stats = detail.get("stats") or {}
+            additions += int(stats.get("additions", 0))
+            deletions += int(stats.get("deletions", 0))
+        if len(commits) < 100:
+            break
+        page += 1
+    return additions, deletions
+
+
+def fetch_repo_loc(token: str | None, name_with_owner: str, user_id: str | None, username: str) -> tuple[int, int] | None:
+    """Try GraphQL first, falling back cleanly to public REST if GITHUB_TOKEN is repo-scoped."""
+    if token and user_id:
+        try:
+            return fetch_repo_loc_graphql(token, name_with_owner, user_id)
+        except RuntimeError as exc:
+            msg = str(exc)
+            if "Resource not accessible" not in msg and "HTTP 403" not in msg and "Could not resolve" not in msg:
+                raise
+            print(f"GraphQL scoped out for {name_with_owner}; trying public REST fallback")
+
+    candidates = (token, None) if token else (None,)
+    for auth in candidates:
+        try:
+            return fetch_repo_loc_rest(name_with_owner, username, token=auth)
+        except RuntimeError as exc:
+            if "HTTP 409" in str(exc):  # Empty repository
+                return 0, 0
+            if "HTTP 403" in str(exc) and auth is not None:
+                continue
+            print(f"Skipping LOC for {name_with_owner}: {exc}")
+            return None
+    return None
+
+
 def load_cache() -> dict:
     if CACHE_FILE.exists():
         return json.loads(CACHE_FILE.read_text(encoding="utf-8"))
@@ -195,12 +250,13 @@ def save_cache(cache: dict) -> None:
     CACHE_FILE.write_text(json.dumps(cache, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def compute_loc(token: str, repos: list[dict], user_id: str) -> tuple[int, int]:
+def compute_loc(token: str | None, repos: list[dict], user_id: str | None, username: str) -> tuple[int, int, bool]:
     """Compute cached total additions and deletions across accessible repositories."""
     cache = load_cache()
     total_add = 0
     total_del = 0
     dirty = False
+    partial = False
 
     for repo in repos:
         name = repo["nameWithOwner"]
@@ -210,15 +266,20 @@ def compute_loc(token: str, repos: list[dict], user_id: str) -> tuple[int, int]:
         if cached and cached.get("totalCount") == commit_total:
             add, dele = cached["additions"], cached["deletions"]
         else:
-            add, dele = fetch_repo_loc(token, name, user_id)
-            cache[name] = {"totalCount": commit_total, "additions": add, "deletions": dele}
-            dirty = True
+            res = fetch_repo_loc(token, name, user_id, username)
+            if res is None:
+                partial = True
+                continue
+            add, dele = res
+            if commit_total > 0 or (add == 0 and dele == 0):
+                cache[name] = {"totalCount": commit_total, "additions": add, "deletions": dele}
+                dirty = True
         total_add += add
         total_del += dele
 
     if dirty:
         save_cache(cache)
-    return total_add, total_del
+    return total_add, total_del, partial
 
 
 def set_tspan(root: ET.Element, element_id: str, text: str) -> None:
@@ -231,8 +292,7 @@ def justify_dots(root: ET.Element, dots_id: str, value_id: str, value: str, max_
     """Adjust dot-leader length so right-aligned values sit flush at the card margin."""
     set_tspan(root, value_id, value)
     dots_count = max(2, max_chars - len(value))
-    dots_text = " " + ("." * dots_count) + " "
-    set_tspan(root, dots_id, dots_text)
+    set_tspan(root, dots_id, " " + ("." * dots_count) + " ")
 
 
 def update_svg(path: pathlib.Path, stats: dict[str, str | int]) -> None:
@@ -249,14 +309,15 @@ def update_svg(path: pathlib.Path, stats: dict[str, str | int]) -> None:
     set_tspan(root, "contrib_data", contrib_str)
     justify_dots(root, "star_dots", "star_data", f"{stats['stars']:,}", 14 - len(contrib_str))
 
-    loc_str = f"{stats['loc_net']:,}"
-    add_str = f"{stats['loc_add']:,}+"
-    del_str = f"{stats['loc_del']:,}-"
-    set_tspan(root, "loc_data", loc_str)
-    set_tspan(root, "loc_add", add_str)
-    set_tspan(root, "loc_del", del_str)
-    loc_dots = max(2, 33 - len(loc_str) - len(add_str) - len(del_str))
-    set_tspan(root, "loc_dots", " " + ("." * loc_dots) + " ")
+    if not stats.get("loc_partial"):
+        loc_str = f"{stats['loc_net']:,}"
+        add_str = f"{stats['loc_add']:,}+"
+        del_str = f"{stats['loc_del']:,}-"
+        set_tspan(root, "loc_data", loc_str)
+        set_tspan(root, "loc_add", add_str)
+        set_tspan(root, "loc_del", del_str)
+        loc_dots = max(2, 33 - len(loc_str) - len(add_str) - len(del_str))
+        set_tspan(root, "loc_dots", " " + ("." * loc_dots) + " ")
 
     tree.write(path, encoding="utf-8", xml_declaration=True)
 
@@ -271,7 +332,7 @@ def main() -> None:
     owned_repos = fetch_repositories(token, username, ["OWNER"])
     all_repos = fetch_repositories(token, username, ["OWNER", "COLLABORATOR", "ORGANIZATION_MEMBER"])
     commits = fetch_total_contributions(token, username, user["createdAt"])
-    loc_add, loc_del = compute_loc(token, all_repos, user["id"])
+    loc_add, loc_del, loc_partial = compute_loc(token, all_repos, user["id"], username)
 
     stats = {
         "uptime": format_uptime(user["createdAt"]),
@@ -283,6 +344,7 @@ def main() -> None:
         "loc_add": loc_add,
         "loc_del": loc_del,
         "loc_net": loc_add - loc_del,
+        "loc_partial": loc_partial,
     }
 
     for svg_path in SVG_FILES:
