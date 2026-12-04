@@ -42,9 +42,9 @@ def http_json(url: str, token: str | None = None, payload: dict | None = None) -
         raise RuntimeError(f"GitHub HTTP {exc.code}: {detail}") from exc
 
 
-def graphql(token: str, query: str, variables: dict) -> dict:
+def graphql(token: str, query: str, variables: dict | None = None) -> dict:
     """Execute a GitHub GraphQL v4 query."""
-    body = http_json(GRAPHQL_URL, token=token, payload={"query": query, "variables": variables})
+    body = http_json(GRAPHQL_URL, token=token, payload={"query": query, "variables": variables or {}})
     if isinstance(body, dict) and "errors" in body:
         raise RuntimeError(f"GraphQL error: {body['errors']}")
     return body["data"]
@@ -74,9 +74,25 @@ def format_uptime(created_iso: str, now: dt.datetime | None = None) -> str:
     return f"{unit(years, 'year')}, {unit(months, 'month')}, {unit(days, 'day')}{cake}"
 
 
-def fetch_user_overview(token: str, username: str) -> dict:
-    """Fetch user node ID, account creation date, and follower count."""
-    query = """
+def fetch_user_overview(token: str, username: str) -> tuple[dict, bool]:
+    """Fetch user node ID, creation date, followers, and whether viewer PAT is active."""
+    viewer_query = """
+    query {
+      viewer {
+        login
+        id
+        createdAt
+        followers { totalCount }
+      }
+    }"""
+    try:
+        viewer = graphql(token, viewer_query)["viewer"]
+        if viewer.get("login", "").lower() == username.lower():
+            return viewer, True
+    except RuntimeError as exc:
+        print(f"viewer query unavailable ({exc}); falling back to user(login:)")
+
+    user_query = """
     query($login: String!) {
       user(login: $login) {
         id
@@ -84,66 +100,119 @@ def fetch_user_overview(token: str, username: str) -> dict:
         followers { totalCount }
       }
     }"""
-    return graphql(token, query, {"login": username})["user"]
+    return graphql(token, user_query, {"login": username})["user"], False
 
 
-def fetch_total_contributions(token: str, username: str, created_iso: str) -> int:
+def fetch_total_contributions(token: str, username: str, created_iso: str, use_viewer: bool) -> int:
     """Sum contributionCalendar.totalContributions across every year since account creation."""
     start_year = int(created_iso[:4])
     current_year = dt.datetime.now(dt.timezone.utc).year
-    query = """
-    query($login: String!, $from: DateTime!, $to: DateTime!) {
-      user(login: $login) {
-        contributionsCollection(from: $from, to: $to) {
-          contributionCalendar { totalContributions }
-        }
-      }
-    }"""
+    root_field = "viewer" if use_viewer else "user(login: $login)"
+    vars_decl = "$from: DateTime!, $to: DateTime!" if use_viewer else "$login: String!, $from: DateTime!, $to: DateTime!"
+    query = f"""
+    query({vars_decl}) {{
+      {root_field} {{
+        contributionsCollection(from: $from, to: $to) {{
+          contributionCalendar {{ totalContributions }}
+        }}
+      }}
+    }}"""
     total = 0
     for year in range(start_year, current_year + 1):
-        data = graphql(
-            token,
-            query,
-            {
-                "login": username,
-                "from": f"{year}-01-01T00:00:00Z",
-                "to": f"{year}-12-31T23:59:59Z",
-            },
-        )
-        total += data["user"]["contributionsCollection"]["contributionCalendar"]["totalContributions"]
+        variables = {"from": f"{year}-01-01T00:00:00Z", "to": f"{year}-12-31T23:59:59Z"}
+        if not use_viewer:
+            variables["login"] = username
+        data = graphql(token, query, variables)
+        owner_obj = data["viewer"] if use_viewer else data["user"]
+        total += owner_obj["contributionsCollection"]["contributionCalendar"]["totalContributions"]
     return total
 
 
-def fetch_repositories(token: str, username: str, affiliations: list[str]) -> tuple[list[dict], bool]:
-    """Paginate repositories via GraphQL, falling back to public REST if GITHUB_TOKEN is repo-scoped."""
-    query = """
-    query($login: String!, $affiliations: [RepositoryAffiliation!], $cursor: String) {
-      user(login: $login) {
-        repositories(first: 60, after: $cursor, ownerAffiliations: $affiliations) {
-          pageInfo { hasNextPage endCursor }
-          nodes {
-            nameWithOwner
-            stargazers { totalCount }
-            defaultBranchRef {
-              target {
-                ... on Commit {
-                  history { totalCount }
+def fetch_repositories_rest(token: str, username: str, affiliations: list[str]) -> tuple[list[dict], bool]:
+    """Paginate repositories via REST API (/user/repos for PAT, /users/{u}/repos for public)."""
+    # Try authenticated /user/repos first so private repos are included when token is a PAT
+    aff_param = ",".join(a.lower() for a in affiliations)
+    try:
+        repos: list[dict] = []
+        page_num = 1
+        while True:
+            batch = http_json(f"{REST_API}/user/repos?per_page=100&page={page_num}&affiliation={aff_param}", token=token)
+            if not batch:
+                break
+            for r in batch:
+                repos.append(
+                    {
+                        "nameWithOwner": r["full_name"],
+                        "isPrivate": bool(r.get("private", False)),
+                        "stargazers": {"totalCount": int(r.get("stargazers_count", 0))},
+                        "defaultBranchRef": None,
+                    }
+                )
+            if len(batch) < 100:
+                break
+            page_num += 1
+        return repos, False
+    except RuntimeError as exc:
+        if "HTTP 403" not in str(exc) and "Resource not accessible" not in str(exc):
+            raise
+        print("Authenticated /user/repos scoped out; using public /users/ repos fallback")
+
+    if affiliations != ["OWNER"]:
+        return [], True
+    public_repos: list[dict] = []
+    page_num = 1
+    while True:
+        batch = http_json(f"{REST_API}/users/{urllib.parse.quote(username)}/repos?per_page=100&page={page_num}")
+        if not batch:
+            break
+        for r in batch:
+            public_repos.append(
+                {
+                    "nameWithOwner": r["full_name"],
+                    "isPrivate": False,
+                    "stargazers": {"totalCount": int(r.get("stargazers_count", 0))},
+                    "defaultBranchRef": None,
                 }
-              }
-            }
-          }
-        }
-      }
-    }"""
+            )
+        if len(batch) < 100:
+            break
+        page_num += 1
+    return public_repos, True
+
+
+def fetch_repositories(token: str, username: str, affiliations: list[str], use_viewer: bool) -> tuple[list[dict], bool]:
+    """Paginate repositories via GraphQL (viewer for PAT, user for fallback), then REST fallback."""
+    root_field = "viewer" if use_viewer else "user(login: $login)"
+    vars_decl = "$affiliations: [RepositoryAffiliation!], $cursor: String" if use_viewer else "$login: String!, $affiliations: [RepositoryAffiliation!], $cursor: String"
+    query = f"""
+    query({vars_decl}) {{
+      {root_field} {{
+        repositories(first: 60, after: $cursor, ownerAffiliations: $affiliations) {{
+          pageInfo {{ hasNextPage endCursor }}
+          nodes {{
+            nameWithOwner
+            isPrivate
+            stargazers {{ totalCount }}
+            defaultBranchRef {{
+              target {{
+                ... on Commit {{
+                  history {{ totalCount }}
+                }}
+              }}
+            }}
+          }}
+        }}
+      }}
+    }}"""
     nodes: list[dict] = []
     cursor = None
     try:
         while True:
-            page = graphql(
-                token,
-                query,
-                {"login": username, "affiliations": affiliations, "cursor": cursor},
-            )["user"]["repositories"]
+            variables = {"affiliations": affiliations, "cursor": cursor}
+            if not use_viewer:
+                variables["login"] = username
+            data = graphql(token, query, variables)
+            page = (data["viewer"] if use_viewer else data["user"])["repositories"]
             nodes.extend(page["nodes"])
             if not page["pageInfo"]["hasNextPage"]:
                 break
@@ -153,27 +222,8 @@ def fetch_repositories(token: str, username: str, affiliations: list[str]) -> tu
         msg = str(exc)
         if "Resource not accessible" not in msg and "HTTP 403" not in msg:
             raise
-        print(f"GraphQL repositories scoped out ({affiliations}); using public REST fallback")
-        if affiliations != ["OWNER"]:
-            return [], True
-        rest_repos: list[dict] = []
-        page_num = 1
-        while True:
-            batch = http_json(f"{REST_API}/users/{urllib.parse.quote(username)}/repos?per_page=100&page={page_num}")
-            if not batch:
-                break
-            for r in batch:
-                rest_repos.append(
-                    {
-                        "nameWithOwner": r["full_name"],
-                        "stargazers": {"totalCount": int(r.get("stargazers_count", 0))},
-                        "defaultBranchRef": None,
-                    }
-                )
-            if len(batch) < 100:
-                break
-            page_num += 1
-        return rest_repos, True
+        print(f"GraphQL repositories scoped out ({affiliations}); trying REST fallback")
+        return fetch_repositories_rest(token, username, affiliations)
 
 
 def fetch_repo_loc_graphql(token: str, name_with_owner: str, user_id: str) -> tuple[int, int]:
@@ -218,7 +268,7 @@ def fetch_repo_loc_graphql(token: str, name_with_owner: str, user_id: str) -> tu
 
 
 def fetch_repo_loc_rest(name_with_owner: str, username: str, token: str | None = None) -> tuple[int, int]:
-    """Fallback for GITHUB_TOKEN on public repos where GraphQL repository() is scoped out."""
+    """Fallback REST LOC counter across commits authored by username."""
     additions = 0
     deletions = 0
     page = 1
@@ -241,7 +291,7 @@ def fetch_repo_loc_rest(name_with_owner: str, username: str, token: str | None =
 
 
 def fetch_repo_loc(token: str | None, name_with_owner: str, user_id: str | None, username: str) -> tuple[int, int] | None:
-    """Try GraphQL first, falling back cleanly to public REST if GITHUB_TOKEN is repo-scoped."""
+    """Try GraphQL first, falling back cleanly to REST if scoped out."""
     if token and user_id:
         try:
             return fetch_repo_loc_graphql(token, name_with_owner, user_id)
@@ -249,14 +299,14 @@ def fetch_repo_loc(token: str | None, name_with_owner: str, user_id: str | None,
             msg = str(exc)
             if "Resource not accessible" not in msg and "HTTP 403" not in msg and "Could not resolve" not in msg:
                 raise
-            print(f"GraphQL scoped out for {name_with_owner}; trying public REST fallback")
+            print(f"GraphQL scoped out for {name_with_owner}; trying REST fallback")
 
     candidates = (token, None) if token else (None,)
     for auth in candidates:
         try:
             return fetch_repo_loc_rest(name_with_owner, username, token=auth)
         except RuntimeError as exc:
-            if "HTTP 409" in str(exc):  # Empty repository
+            if "HTTP 409" in str(exc):
                 return 0, 0
             if "HTTP 403" in str(exc) and auth is not None:
                 continue
@@ -289,7 +339,7 @@ def compute_loc(token: str | None, repos: list[dict], user_id: str | None, usern
         branch = repo.get("defaultBranchRef")
         commit_total = branch["target"]["history"]["totalCount"] if branch and branch.get("target") else 0
         cached = cache.get(name)
-        if cached and cached.get("totalCount") == commit_total:
+        if cached and cached.get("totalCount") == commit_total and commit_total > 0:
             add, dele = cached["additions"], cached["deletions"]
         else:
             res = fetch_repo_loc(token, name, user_id, username)
@@ -300,7 +350,7 @@ def compute_loc(token: str | None, repos: list[dict], user_id: str | None, usern
             if commit_total > 0 or (add == 0 and dele == 0):
                 cache[name] = {"totalCount": commit_total, "additions": add, "deletions": dele}
                 dirty = True
-        print(f"LOC {name}: +{add:,} / -{dele:,}")
+        print(f"LOC {name} (private={repo.get('isPrivate')}): +{add:,} / -{dele:,}")
         total_add += add
         total_del += dele
 
@@ -326,7 +376,6 @@ def update_svg(path: pathlib.Path, stats: dict[str, str | int]) -> None:
     tree = ET.parse(path)
     root = tree.getroot()
 
-    # Fixed character budgets matching the 58-col right panel
     justify_dots(root, "uptime_dots", "uptime_data", str(stats["uptime"]), 47)
     justify_dots(root, "commit_dots", "commit_data", f"{stats['commits']:,}", 13)
     justify_dots(root, "follower_dots", "follower_data", f"{stats['followers']:,}", 12)
@@ -350,20 +399,28 @@ def update_svg(path: pathlib.Path, stats: dict[str, str | int]) -> None:
 
 
 def main() -> None:
-    token = os.environ.get("GITHUB_TOKEN")
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
     if not token:
         raise SystemExit("GITHUB_TOKEN environment variable is required.")
-    username = os.environ.get("USER_NAME", "geebojj")
+    username = os.environ.get("USER_NAME", "geebojj").strip()
 
-    user = fetch_user_overview(token, username)
-    owned_repos, owned_scoped = fetch_repositories(token, username, ["OWNER"])
-    all_repos, all_scoped = fetch_repositories(token, username, ["OWNER", "COLLABORATOR", "ORGANIZATION_MEMBER"])
+    user, use_viewer = fetch_user_overview(token, username)
+    print(f"Auth mode: {'viewer (PAT)' if use_viewer else 'user (GITHUB_TOKEN fallback)'}")
+
+    owned_repos, owned_scoped = fetch_repositories(token, username, ["OWNER"], use_viewer)
+    all_repos, all_scoped = fetch_repositories(
+        token, username, ["OWNER", "COLLABORATOR", "ORGANIZATION_MEMBER"], use_viewer
+    )
     if not all_repos and owned_repos:
         all_repos = owned_repos
-    commits = fetch_total_contributions(token, username, user["createdAt"])
+
+    priv_count = sum(1 for r in owned_repos if r.get("isPrivate"))
+    print(f"Owned repositories: {len(owned_repos)} ({len(owned_repos) - priv_count} public, {priv_count} private)")
+
+    commits = fetch_total_contributions(token, username, user["createdAt"], use_viewer)
     loc_add, loc_del, loc_partial = compute_loc(token, all_repos, user["id"], username)
     if owned_scoped or all_scoped:
-        print("::notice::Running with repo-scoped GITHUB_TOKEN (public repos only). Add PROFILE_TOKEN secret to count private repos & private LOC.")
+        print("::notice::Running with repo-scoped token (public fallback). Ensure PROFILE_TOKEN has All repositories access.")
 
     stats = {
         "uptime": format_uptime(user["createdAt"]),
