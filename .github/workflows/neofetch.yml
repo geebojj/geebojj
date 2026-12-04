@@ -1,0 +1,45 @@
+name: Update Neofetch Telemetry
+
+on:
+  schedule:
+    - cron: "0 18 * * *" # 02:00 UTC+8 daily
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "README.md"
+      - "scripts/update_neofetch.py"
+      - ".github/workflows/neofetch.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    name: update-neofetch-svg
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Update Neofetch SVGs
+        env:
+          GITHUB_TOKEN: ${{ secrets.PROFILE_TOKEN || secrets.GITHUB_TOKEN }}
+          USER_NAME: ${{ github.repository_owner }}
+        run: python scripts/update_neofetch.py
+
+      - name: Commit and push updated Neofetch SVGs
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dark_mode.svg light_mode.svg cache/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(telemetry): update neofetch profile stats"
+            git push
+          fi

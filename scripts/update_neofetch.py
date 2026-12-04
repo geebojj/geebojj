@@ -1,0 +1,295 @@
+"""Update dark_mode.svg and light_mode.svg with live GitHub GraphQL telemetry."""
+
+from __future__ import annotations
+
+import calendar
+import datetime as dt
+import json
+import os
+import pathlib
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+
+GRAPHQL_URL = "https://api.github.com/graphql"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+CACHE_FILE = ROOT / "cache" / "loc_cache.json"
+SVG_FILES = (ROOT / "dark_mode.svg", ROOT / "light_mode.svg")
+SVG_NS = "http://www.w3.org/2000/svg"
+ET.register_namespace("", SVG_NS)
+
+
+def graphql(token: str, query: str, variables: dict) -> dict:
+    """Execute a GitHub GraphQL v4 query using stdlib urllib."""
+    payload = json.dumps({"query": query, "variables": variables}).encode("utf-8")
+    req = urllib.request.Request(
+        GRAPHQL_URL,
+        data=payload,
+        headers={
+            "Authorization": f"bearer {token}",
+            "Content-Type": "application/json",
+            "User-Agent": "geebojj-neofetch-telemetry",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"GraphQL HTTP {exc.code}: {detail}") from exc
+    if "errors" in body:
+        raise RuntimeError(f"GraphQL error: {body['errors']}")
+    return body["data"]
+
+
+def format_uptime(created_iso: str, now: dt.datetime | None = None) -> str:
+    """Compute human-readable account uptime (years, months, days) without extra deps."""
+    start = dt.datetime.fromisoformat(created_iso.replace("Z", "+00:00")).date()
+    today = (now or dt.datetime.now(dt.timezone.utc)).date()
+
+    years = today.year - start.year
+    months = today.month - start.month
+    days = today.day - start.day
+    if days < 0:
+        months -= 1
+        prev_month = today.month - 1 or 12
+        prev_year = today.year if today.month > 1 else today.year - 1
+        days += calendar.monthrange(prev_year, prev_month)[1]
+    if months < 0:
+        years -= 1
+        months += 12
+
+    def unit(val: int, name: str) -> str:
+        return f"{val} {name}{'s' if val != 1 else ''}"
+
+    cake = " 🎂" if months == 0 and days == 0 else ""
+    return f"{unit(years, 'year')}, {unit(months, 'month')}, {unit(days, 'day')}{cake}"
+
+
+def fetch_user_overview(token: str, username: str) -> dict:
+    """Fetch user node ID, account creation date, and follower count."""
+    query = """
+    query($login: String!) {
+      user(login: $login) {
+        id
+        createdAt
+        followers { totalCount }
+      }
+    }"""
+    return graphql(token, query, {"login": username})["user"]
+
+
+def fetch_total_contributions(token: str, username: str, created_iso: str) -> int:
+    """Sum contributionCalendar.totalContributions across every year since account creation."""
+    start_year = int(created_iso[:4])
+    current_year = dt.datetime.now(dt.timezone.utc).year
+    query = """
+    query($login: String!, $from: DateTime!, $to: DateTime!) {
+      user(login: $login) {
+        contributionsCollection(from: $from, to: $to) {
+          contributionCalendar { totalContributions }
+        }
+      }
+    }"""
+    total = 0
+    for year in range(start_year, current_year + 1):
+        data = graphql(
+            token,
+            query,
+            {
+                "login": username,
+                "from": f"{year}-01-01T00:00:00Z",
+                "to": f"{year}-12-31T23:59:59Z",
+            },
+        )
+        total += data["user"]["contributionsCollection"]["contributionCalendar"]["totalContributions"]
+    return total
+
+
+def fetch_repositories(token: str, username: str, affiliations: list[str]) -> list[dict]:
+    """Paginate repositories by affiliation with commit count and star total."""
+    query = """
+    query($login: String!, $affiliations: [RepositoryAffiliation!], $cursor: String) {
+      user(login: $login) {
+        repositories(first: 60, after: $cursor, ownerAffiliations: $affiliations) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            nameWithOwner
+            stargazers { totalCount }
+            defaultBranchRef {
+              target {
+                ... on Commit {
+                  history { totalCount }
+                }
+              }
+            }
+          }
+        }
+      }
+    }"""
+    nodes: list[dict] = []
+    cursor = None
+    while True:
+        page = graphql(
+            token,
+            query,
+            {"login": username, "affiliations": affiliations, "cursor": cursor},
+        )["user"]["repositories"]
+        nodes.extend(page["nodes"])
+        if not page["pageInfo"]["hasNextPage"]:
+            break
+        cursor = page["pageInfo"]["endCursor"]
+    return nodes
+
+
+def fetch_repo_loc(token: str, name_with_owner: str, user_id: str) -> tuple[int, int]:
+    """Sum additions and deletions authored by user_id across a repository's default branch."""
+    owner, repo = name_with_owner.split("/", 1)
+    query = """
+    query($owner: String!, $repo: String!, $cursor: String) {
+      repository(owner: $owner, name: $repo) {
+        defaultBranchRef {
+          target {
+            ... on Commit {
+              history(first: 100, after: $cursor) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  author { user { id } }
+                  additions
+                  deletions
+                }
+              }
+            }
+          }
+        }
+      }
+    }"""
+    additions = 0
+    deletions = 0
+    cursor = None
+    while True:
+        branch = graphql(token, query, {"owner": owner, "repo": repo, "cursor": cursor})["repository"]["defaultBranchRef"]
+        if not branch:
+            break
+        history = branch["target"]["history"]
+        for commit in history["nodes"]:
+            author_user = (commit.get("author") or {}).get("user")
+            if author_user and author_user.get("id") == user_id:
+                additions += commit["additions"]
+                deletions += commit["deletions"]
+        if not history["pageInfo"]["hasNextPage"]:
+            break
+        cursor = history["pageInfo"]["endCursor"]
+    return additions, deletions
+
+
+def load_cache() -> dict:
+    if CACHE_FILE.exists():
+        return json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+    return {}
+
+
+def save_cache(cache: dict) -> None:
+    CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CACHE_FILE.write_text(json.dumps(cache, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def compute_loc(token: str, repos: list[dict], user_id: str) -> tuple[int, int]:
+    """Compute cached total additions and deletions across accessible repositories."""
+    cache = load_cache()
+    total_add = 0
+    total_del = 0
+    dirty = False
+
+    for repo in repos:
+        name = repo["nameWithOwner"]
+        branch = repo.get("defaultBranchRef")
+        commit_total = branch["target"]["history"]["totalCount"] if branch and branch.get("target") else 0
+        cached = cache.get(name)
+        if cached and cached.get("totalCount") == commit_total:
+            add, dele = cached["additions"], cached["deletions"]
+        else:
+            add, dele = fetch_repo_loc(token, name, user_id)
+            cache[name] = {"totalCount": commit_total, "additions": add, "deletions": dele}
+            dirty = True
+        total_add += add
+        total_del += dele
+
+    if dirty:
+        save_cache(cache)
+    return total_add, total_del
+
+
+def set_tspan(root: ET.Element, element_id: str, text: str) -> None:
+    el = root.find(f".//*[@id='{element_id}']")
+    if el is not None:
+        el.text = text
+
+
+def justify_dots(root: ET.Element, dots_id: str, value_id: str, value: str, max_chars: int) -> None:
+    """Adjust dot-leader length so right-aligned values sit flush at the card margin."""
+    set_tspan(root, value_id, value)
+    dots_count = max(2, max_chars - len(value))
+    dots_text = " " + ("." * dots_count) + " "
+    set_tspan(root, dots_id, dots_text)
+
+
+def update_svg(path: pathlib.Path, stats: dict[str, str | int]) -> None:
+    tree = ET.parse(path)
+    root = tree.getroot()
+
+    # Fixed character budgets matching the 58-col right panel
+    justify_dots(root, "uptime_dots", "uptime_data", str(stats["uptime"]), 47)
+    justify_dots(root, "commit_dots", "commit_data", f"{stats['commits']:,}", 13)
+    justify_dots(root, "follower_dots", "follower_data", f"{stats['followers']:,}", 12)
+    justify_dots(root, "repo_dots", "repo_data", f"{stats['repos']:,}", 7)
+
+    contrib_str = f"{stats['contributed']:,}"
+    set_tspan(root, "contrib_data", contrib_str)
+    justify_dots(root, "star_dots", "star_data", f"{stats['stars']:,}", 14 - len(contrib_str))
+
+    loc_str = f"{stats['loc_net']:,}"
+    add_str = f"{stats['loc_add']:,}+"
+    del_str = f"{stats['loc_del']:,}-"
+    set_tspan(root, "loc_data", loc_str)
+    set_tspan(root, "loc_add", add_str)
+    set_tspan(root, "loc_del", del_str)
+    loc_dots = max(2, 33 - len(loc_str) - len(add_str) - len(del_str))
+    set_tspan(root, "loc_dots", " " + ("." * loc_dots) + " ")
+
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+
+
+def main() -> None:
+    token = os.environ.get("GITHUB_TOKEN")
+    if not token:
+        raise SystemExit("GITHUB_TOKEN environment variable is required.")
+    username = os.environ.get("USER_NAME", "geebojj")
+
+    user = fetch_user_overview(token, username)
+    owned_repos = fetch_repositories(token, username, ["OWNER"])
+    all_repos = fetch_repositories(token, username, ["OWNER", "COLLABORATOR", "ORGANIZATION_MEMBER"])
+    commits = fetch_total_contributions(token, username, user["createdAt"])
+    loc_add, loc_del = compute_loc(token, all_repos, user["id"])
+
+    stats = {
+        "uptime": format_uptime(user["createdAt"]),
+        "commits": commits,
+        "followers": user["followers"]["totalCount"],
+        "repos": len(owned_repos),
+        "contributed": len(all_repos),
+        "stars": sum(r["stargazers"]["totalCount"] for r in owned_repos),
+        "loc_add": loc_add,
+        "loc_del": loc_del,
+        "loc_net": loc_add - loc_del,
+    }
+
+    for svg_path in SVG_FILES:
+        if svg_path.exists():
+            update_svg(svg_path, stats)
+    print(f"Updated neofetch SVGs for {username}: {stats}")
+
+
+if __name__ == "__main__":
+    main()

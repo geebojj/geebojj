@@ -1,0 +1,71 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" font-family="ConsolasFallback,Consolas,ui-monospace,SFMono-Regular,Menlo,monospace" width="985px" height="530px" viewBox="0 0 985 530" font-size="16px">
+<style>
+@font-face {
+  src: local('Consolas'), local('Consolas Bold');
+  font-family: 'ConsolasFallback';
+  font-display: swap;
+  -webkit-size-adjust: 109%;
+  size-adjust: 109%;
+}
+.head { fill: #7847BD; font-weight: 700; }
+.key { fill: #2E7DE9; }
+.value { fill: #3760BF; }
+.addColor { fill: #387068; }
+.delColor { fill: #F52A65; }
+.cc { fill: #9AA5CE; }
+text, tspan { white-space: pre; }
+</style>
+<rect x="1" y="1" width="983" height="528" fill="#F4F6FB" stroke="#D5DAF0" stroke-width="1.5" rx="15" />
+<text x="18" y="30" fill="#24283B" class="ascii">
+<tspan x="18" y="30">                                          </tspan>
+<tspan x="18" y="50">                ,;!iii!!;,.               </tspan>
+<tspan x="18" y="70">               ;;!*ix**i*o*o;             </tspan>
+<tspan x="18" y="90">             .!:ixxx%xoxx%#%@o            </tspan>
+<tspan x="18" y="110">             !;oxx#@%%#@##@##@;           </tspan>
+<tspan x="18" y="130">             oo#%@@#%%%%@@@@@@o           </tspan>
+<tspan x="18" y="150">             !#o%x*:;:;;i*o##@:           </tspan>
+<tspan x="18" y="170">              :..,,..,:;!!,,*o            </tspan>
+<tspan x="18" y="190">             .. :i%x:,*xxx!,*,.           </tspan>
+<tspan x="18" y="210">             ;, .,;,..;;!!:,;oi           </tspan>
+<tspan x="18" y="230">             ., ......,:..,,:x.           </tspan>
+<tspan x="18" y="250">               ..,:.:!!;!:,::.            </tspan>
+<tspan x="18" y="270">                .,;,:ii!i;::              </tspan>
+<tspan x="18" y="290">                ....,!;;;;;               </tspan>
+<tspan x="18" y="310">                 ....:;:;;:               </tspan>
+<tspan x="18" y="330">                 ..,!*i!;!:               </tspan>
+<tspan x="18" y="350">               . ...:!!;;;:.              </tspan>
+<tspan x="18" y="370">             .ii ,,.,;;;!! !*             </tspan>
+<tspan x="18" y="390">          .:!*o%  :;:;!i:. x@%;.          </tspan>
+<tspan x="18" y="410">     .,;!***x*o%;  .!!:   i@%###xi,       </tspan>
+<tspan x="18" y="430">  :!i**o*xo*xxx%x ,;:ii. ,@######@@%xi:   </tspan>
+<tspan x="18" y="450"> .%o*ooxxxoxxx%%#::!:*x* x@#######%%%#%@i </tspan>
+<tspan x="18" y="470">  ;#%xxxxxxxx%%%#i .:o; ,@#####@###%%##*  </tspan>
+<tspan x="18" y="490">   .*##%%%%%%%###x ,,x! o@####@######x.   </tspan>
+<tspan x="18" y="510">     .*#%%%%%###%@,.:o*,@#####@####x,     </tspan>
+</text>
+<text x="390" y="30" fill="#24283B">
+<tspan x="390" y="30" class="head">geebojj@github</tspan> <tspan class="cc">───────────────────────────────────────────</tspan>
+<tspan x="390" y="50" class="cc">. </tspan><tspan class="key">Role</tspan>:<tspan class="cc"> ........................... </tspan><tspan class="value">IT Student &amp; Developer</tspan>
+<tspan x="390" y="70" class="cc">. </tspan><tspan class="key">Uptime</tspan>:<tspan class="cc" id="uptime_dots"> ..................... </tspan><tspan class="value" id="uptime_data">2 years, 5 months, 17 days</tspan>
+<tspan x="390" y="90" class="cc">. </tspan><tspan class="key">Timezone</tspan>:<tspan class="cc"> ...................... </tspan><tspan class="value">UTC+08:00 (Asia/Manila)</tspan>
+<tspan x="390" y="110" class="cc">. </tspan><tspan class="key">IDE</tspan>:<tspan class="cc"> .............................. </tspan><tspan class="value">VS Code, Antigravity</tspan>
+<tspan x="390" y="130" class="cc">. </tspan>
+<tspan x="390" y="150" class="cc">. </tspan><tspan class="key">Languages</tspan>.<tspan class="key">Backend</tspan>:<tspan class="cc"> .................... </tspan><tspan class="value">Python, PHP, SQL</tspan>
+<tspan x="390" y="170" class="cc">. </tspan><tspan class="key">Languages</tspan>.<tspan class="key">Frontend</tspan>:<tspan class="cc"> .............. </tspan><tspan class="value">JavaScript, HTML, CSS</tspan>
+<tspan x="390" y="190" class="cc">. </tspan><tspan class="key">Frameworks</tspan>.<tspan class="key">Tools</tspan>:<tspan class="cc"> ............. </tspan><tspan class="value">FastAPI, Git, PowerShell</tspan>
+<tspan x="390" y="210" class="cc">. </tspan>
+<tspan x="390" y="230" class="cc">. </tspan><tspan class="key">Focus</tspan>.<tspan class="key">Building</tspan>:<tspan class="cc"> ................ </tspan><tspan class="value">REST APIs &amp; Web Systems</tspan>
+<tspan x="390" y="250" class="cc">. </tspan><tspan class="key">Focus</tspan>.<tspan class="key">Interests</tspan>:<tspan class="cc"> ............ </tspan><tspan class="value">CLI Tools &amp; Clean Backends</tspan>
+<tspan x="390" y="290" class="head">- Contact</tspan> <tspan class="cc">────────────────────────────────────────────────</tspan>
+<tspan x="390" y="310" class="cc">. </tspan><tspan class="key">GitHub</tspan>:<tspan class="cc"> ............................. </tspan><tspan class="value">github.com/geebojj</tspan>
+<tspan x="390" y="330" class="cc">. </tspan><tspan class="key">Email</tspan>:<tspan class="cc"> ............................ </tspan><tspan class="value">glenngalvo@gmail.com</tspan>
+<tspan x="390" y="370" class="head">- GitHub Telemetry</tspan> <tspan class="cc">───────────────────────────────────────</tspan>
+<tspan x="390" y="390" class="cc">. </tspan><tspan class="key">Repos</tspan>:<tspan class="cc" id="repo_dots"> ..... </tspan><tspan class="value" id="repo_data">10</tspan> {<tspan class="key">Contributed</tspan>: <tspan class="value" id="contrib_data">10</tspan>} | <tspan class="key">Stars</tspan>:<tspan class="cc" id="star_dots"> ........... </tspan><tspan class="value" id="star_data">0</tspan>
+<tspan x="390" y="410" class="cc">. </tspan><tspan class="key">Contributions</tspan>:<tspan class="cc" id="commit_dots"> ........ </tspan><tspan class="value" id="commit_data">1,036</tspan> | <tspan class="key">Followers</tspan>:<tspan class="cc" id="follower_dots"> ........... </tspan><tspan class="value" id="follower_data">1</tspan>
+<tspan x="390" y="430" class="cc">. </tspan><tspan class="key">Lines of Code</tspan>:<tspan class="cc" id="loc_dots"> ............................ </tspan><tspan class="value" id="loc_data">0</tspan> ( <tspan class="addColor" id="loc_add">0+</tspan>, <tspan class="delColor" id="loc_del">0-</tspan> )
+<tspan x="390" y="470" class="head">- Status</tspan> <tspan class="cc">─────────────────────────────────────────────────</tspan>
+<tspan x="390" y="490" class="cc">. </tspan><tspan class="key">Sync</tspan>:<tspan class="cc"> ............ </tspan><tspan class="value">Auto-updated daily via GitHub Actions</tspan>
+<tspan x="390" y="510" class="cc">. </tspan><tspan class="key">Theme</tspan>:<tspan class="cc"> ............. </tspan><tspan class="value">Tokyo Night (Adaptive Dark / Light)</tspan>
+</text>
+</svg>
