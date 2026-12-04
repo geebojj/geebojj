@@ -28,10 +28,10 @@
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="https://streak-stats.demolab.com/?user=geebojj&theme=tokyonight&hide_border=true&background=1A1B27&stroke=292E42&ring=70A5FD&fire=BF91F3&currStreakLabel=70A5FD&sideLabels=A9B1D6&dates=7AA2F7&currStreakNum=C0CAF5&sideNums=C0CAF5" width="100%" alt="GitHub Streak" />
+      <img src="./streak.svg" width="100%" alt="GitHub Streak" />
     </td>
     <td width="50%" align="center">
-      <img src="./profile-summary-card-output/tokyonight/4-productive-time.svg" width="100%" alt="Productive Coding Hours" />
+      <img src="./productive_time.svg" width="100%" alt="Productive Coding Hours" />
     </td>
   </tr>
   <tr>

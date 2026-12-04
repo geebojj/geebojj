@@ -28,18 +28,18 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Update Neofetch SVGs
+      - name: Update Telemetry SVGs
         env:
           GITHUB_TOKEN: ${{ secrets.PROFILE_TOKEN || secrets.GITHUB_TOKEN }}
           USER_NAME: ${{ github.repository_owner }}
         run: python scripts/update_neofetch.py
 
-      - name: Commit and push updated Neofetch SVGs
+      - name: Commit and push updated Telemetry SVGs
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add dark_mode.svg light_mode.svg cache/
+          git add dark_mode.svg light_mode.svg streak.svg productive_time.svg cache/
           if ! git diff --cached --quiet; then
-            git commit -m "chore(telemetry): update neofetch profile stats"
+            git commit -m "chore(telemetry): update neofetch, streak, and hourly stats"
             git push
           fi

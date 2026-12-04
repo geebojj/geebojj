@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 495 220" width="495" height="220" role="img" aria-label="GitHub Contribution Streak">
+  <style>
+    .sans { font-family: "Segoe UI", ui-sans-serif, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; }
+  </style>
+  <rect x="1" y="1" width="493" height="218" rx="10" fill="#1A1B27" stroke="#292E42" stroke-width="1.5"/>
+
+  <!-- Column Dividers -->
+  <line x1="165" y1="30" x2="165" y2="190" stroke="#292E42" stroke-width="1"/>
+  <line x1="330" y1="30" x2="330" y2="190" stroke="#292E42" stroke-width="1"/>
+
+  <!-- Total Contributions -->
+  <g>
+    <text x="82.5" y="92" text-anchor="middle" class="sans" font-size="30" font-weight="700" fill="#C0CAF5">1,059</text>
+    <text x="82.5" y="128" text-anchor="middle" class="sans" font-size="13.5" font-weight="600" fill="#A9B1D6">Total Contributions</text>
+    <text x="82.5" y="156" text-anchor="middle" class="sans" font-size="11.5" fill="#70A5FD">Jun 17, 2024 - Present</text>
+  </g>
+
+  <!-- Current Streak Ring & Flame -->
+  <g>
+    <circle cx="247.5" cy="78" r="37" fill="none" stroke="#70A5FD" stroke-width="4.5"/>
+    <circle cx="247.5" cy="41" r="11" fill="#1A1B27"/>
+    <path d="M247.5 29c-2.6 3.5-6 6.4-6 10.2 0 3.4 2.7 6.1 6 6.1s6-2.7 6-6.1c0-3.8-3.4-6.7-6-10.2zm0 13.7c-1.5 0-2.7-1.2-2.7-2.7 0-1.6 1.4-2.9 2.7-4.7 1.3 1.8 2.7 3.1 2.7 4.7 0 1.5-1.2 2.7-2.7 2.7z" fill="#BF91F3"/>
+    <text x="247.5" y="90" text-anchor="middle" class="sans" font-size="30" font-weight="700" fill="#C0CAF5">3</text>
+    <text x="247.5" y="140" text-anchor="middle" class="sans" font-size="14" font-weight="700" fill="#70A5FD">Current Streak</text>
+    <text x="247.5" y="164" text-anchor="middle" class="sans" font-size="11.5" fill="#7982A9">Dec 2 - Dec 4</text>
+  </g>
+
+  <!-- Longest Streak -->
+  <g>
+    <text x="412.5" y="92" text-anchor="middle" class="sans" font-size="30" font-weight="700" fill="#C0CAF5">10</text>
+    <text x="412.5" y="128" text-anchor="middle" class="sans" font-size="13.5" font-weight="600" fill="#A9B1D6">Longest Streak</text>
+    <text x="412.5" y="156" text-anchor="middle" class="sans" font-size="11.5" fill="#70A5FD">Oct 6 - Oct 15</text>
+  </g>
+</svg>

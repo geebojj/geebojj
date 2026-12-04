@@ -1,11 +1,13 @@
-"""Update dark_mode.svg and light_mode.svg with live GitHub GraphQL/REST telemetry."""
+"""Update dark_mode.svg, light_mode.svg, streak.svg, and productive_time.svg from GitHub telemetry."""
 
 from __future__ import annotations
 
 import calendar
 import datetime as dt
 import hashlib
+import html
 import json
+import math
 import os
 import pathlib
 import urllib.error
@@ -15,9 +17,12 @@ import xml.etree.ElementTree as ET
 
 REST_API = "https://api.github.com"
 GRAPHQL_URL = f"{REST_API}/graphql"
+MANILA_TZ = dt.timezone(dt.timedelta(hours=8))
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CACHE_FILE = ROOT / "cache" / "loc_cache.json"
-SVG_FILES = (ROOT / "dark_mode.svg", ROOT / "light_mode.svg")
+NEOFETCH_SVGS = (ROOT / "dark_mode.svg", ROOT / "light_mode.svg")
+STREAK_SVG = ROOT / "streak.svg"
+PRODUCTIVE_SVG = ROOT / "productive_time.svg"
 SVG_NS = "http://www.w3.org/2000/svg"
 ET.register_namespace("", SVG_NS)
 
@@ -54,7 +59,7 @@ def graphql(token: str, query: str, variables: dict | None = None) -> dict:
 def format_uptime(created_iso: str, now: dt.datetime | None = None) -> str:
     """Compute human-readable account uptime (years, months, days)."""
     start = dt.datetime.fromisoformat(created_iso.replace("Z", "+00:00")).date()
-    today = (now or dt.datetime.now(dt.timezone.utc)).date()
+    today = (now or dt.datetime.now(MANILA_TZ)).date()
 
     years = today.year - start.year
     months = today.month - start.month
@@ -104,34 +109,130 @@ def fetch_user_overview(token: str, username: str) -> tuple[dict, bool]:
     return graphql(token, user_query, {"login": username})["user"], False
 
 
-def fetch_total_contributions(token: str, username: str, created_iso: str, use_viewer: bool) -> int:
-    """Sum contributionCalendar.totalContributions across every year since account creation."""
+def compute_streaks(
+    day_counts: dict[dt.date, int], today: dt.date | None = None
+) -> dict[str, str | int]:
+    """Calculate current and longest non-zero contribution streaks."""
+    ref_today = today or dt.datetime.now(MANILA_TZ).date()
+    dates = sorted(d for d in day_counts if d <= ref_today)
+    if not dates:
+        return {
+            "curr_len": 0,
+            "curr_range": "No contributions",
+            "long_len": 0,
+            "long_range": "-",
+        }
+
+    # Longest streak across all history
+    long_len = 0
+    long_start: dt.date | None = None
+    long_end: dt.date | None = None
+    run_len = 0
+    run_start: dt.date | None = None
+    prev_d: dt.date | None = None
+
+    for d in dates:
+        if day_counts[d] > 0:
+            if prev_d is not None and (d - prev_d).days == 1 and run_len > 0:
+                run_len += 1
+            else:
+                run_len = 1
+                run_start = d
+            if run_len >= long_len:
+                long_len = run_len
+                long_start = run_start
+                long_end = d
+        else:
+            run_len = 0
+            run_start = None
+        prev_d = d
+
+    # Current streak: anchor on today if > 0, else yesterday (grace window before today's commit)
+    yesterday = ref_today - dt.timedelta(days=1)
+    if day_counts.get(ref_today, 0) > 0:
+        curr_end: dt.date | None = ref_today
+    elif day_counts.get(yesterday, 0) > 0:
+        curr_end = yesterday
+    else:
+        curr_end = None
+
+    curr_len = 0
+    curr_start: dt.date | None = None
+    if curr_end is not None:
+        cursor = curr_end
+        while day_counts.get(cursor, 0) > 0:
+            curr_len += 1
+            curr_start = cursor
+            cursor -= dt.timedelta(days=1)
+
+    def fmt_date(d: dt.date, include_year: bool = False) -> str:
+        fmt = "%b %d, %Y" if include_year else "%b %d"
+        # Avoid leading zero on day across Linux/Windows (%#d vs %-d)
+        return d.strftime(fmt).replace(" 0", " ")
+
+    def fmt_range(start: dt.date | None, end: dt.date | None) -> str:
+        if start is None or end is None:
+            return "No active streak"
+        if start == end:
+            return fmt_date(start, include_year=(start.year != ref_today.year))
+        diff_year = start.year != end.year or end.year != ref_today.year
+        return f"{fmt_date(start, diff_year)} - {fmt_date(end, diff_year)}"
+
+    return {
+        "curr_len": curr_len,
+        "curr_range": fmt_range(curr_start, curr_end),
+        "long_len": long_len,
+        "long_range": fmt_range(long_start, long_end),
+    }
+
+
+def fetch_contribution_calendar(
+    token: str, username: str, created_iso: str, use_viewer: bool
+) -> tuple[int, dict[str, str | int]]:
+    """Fetch full multi-year contribution calendar and derive totals + streak metrics."""
     start_year = int(created_iso[:4])
-    current_year = dt.datetime.now(dt.timezone.utc).year
+    current_year = dt.datetime.now(MANILA_TZ).year
     root_field = "viewer" if use_viewer else "user(login: $login)"
     vars_decl = "$from: DateTime!, $to: DateTime!" if use_viewer else "$login: String!, $from: DateTime!, $to: DateTime!"
     query = f"""
     query({vars_decl}) {{
       {root_field} {{
         contributionsCollection(from: $from, to: $to) {{
-          contributionCalendar {{ totalContributions }}
+          contributionCalendar {{
+            totalContributions
+            weeks {{
+              contributionDays {{
+                date
+                contributionCount
+              }}
+            }}
+          }}
         }}
       }}
     }}"""
     total = 0
+    day_counts: dict[dt.date, int] = {}
     for year in range(start_year, current_year + 1):
         variables = {"from": f"{year}-01-01T00:00:00Z", "to": f"{year}-12-31T23:59:59Z"}
         if not use_viewer:
             variables["login"] = username
         data = graphql(token, query, variables)
         owner_obj = data["viewer"] if use_viewer else data["user"]
-        total += owner_obj["contributionsCollection"]["contributionCalendar"]["totalContributions"]
-    return total
+        cal = owner_obj["contributionsCollection"]["contributionCalendar"]
+        total += int(cal["totalContributions"])
+        for week in cal["weeks"]:
+            for day in week["contributionDays"]:
+                d = dt.date.fromisoformat(day["date"])
+                day_counts[d] = max(day_counts.get(d, 0), int(day["contributionCount"]))
+
+    streak = compute_streaks(day_counts)
+    start_dt = dt.datetime.fromisoformat(created_iso.replace("Z", "+00:00")).date()
+    streak["since_label"] = start_dt.strftime("%b %d, %Y").replace(" 0", " ") + " - Present"
+    return total, streak
 
 
 def fetch_repositories_rest(token: str, username: str, affiliations: list[str]) -> tuple[list[dict], bool]:
     """Paginate repositories via REST API (/user/repos for PAT, /users/{u}/repos for public)."""
-    # Try authenticated /user/repos first so private repos are included when token is a PAT
     aff_param = ",".join(a.lower() for a in affiliations)
     try:
         repos: list[dict] = []
@@ -230,8 +331,14 @@ def fetch_repositories(token: str, username: str, affiliations: list[str], use_v
         return fetch_repositories_rest(token, username, affiliations)
 
 
-def fetch_repo_loc_graphql(token: str, name_with_owner: str, user_id: str) -> tuple[int, int]:
-    """Sum additions and deletions authored by user_id via GraphQL."""
+def manila_hour(iso_timestamp: str | None) -> int | None:
+    if not iso_timestamp:
+        return None
+    return dt.datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00")).astimezone(MANILA_TZ).hour
+
+
+def fetch_repo_loc_graphql(token: str, name_with_owner: str, user_id: str) -> tuple[int, int, list[int]]:
+    """Sum additions, deletions, and Asia/Manila commit hours authored by user_id via GraphQL."""
     owner, repo = name_with_owner.split("/", 1)
     query = """
     query($owner: String!, $repo: String!, $cursor: String) {
@@ -243,6 +350,7 @@ def fetch_repo_loc_graphql(token: str, name_with_owner: str, user_id: str) -> tu
                 pageInfo { hasNextPage endCursor }
                 nodes {
                   author { user { id } }
+                  authoredDate
                   additions
                   deletions
                 }
@@ -254,6 +362,7 @@ def fetch_repo_loc_graphql(token: str, name_with_owner: str, user_id: str) -> tu
     }"""
     additions = 0
     deletions = 0
+    hours = [0] * 24
     cursor = None
     while True:
         branch = graphql(token, query, {"owner": owner, "repo": repo, "cursor": cursor})["repository"]["defaultBranchRef"]
@@ -265,16 +374,20 @@ def fetch_repo_loc_graphql(token: str, name_with_owner: str, user_id: str) -> tu
             if author_user and author_user.get("id") == user_id:
                 additions += commit["additions"]
                 deletions += commit["deletions"]
+                hr = manila_hour(commit.get("authoredDate"))
+                if hr is not None:
+                    hours[hr] += 1
         if not history["pageInfo"]["hasNextPage"]:
             break
         cursor = history["pageInfo"]["endCursor"]
-    return additions, deletions
+    return additions, deletions, hours
 
 
-def fetch_repo_loc_rest(name_with_owner: str, username: str, token: str | None = None) -> tuple[int, int]:
-    """Fallback REST LOC counter across commits authored by username."""
+def fetch_repo_loc_rest(name_with_owner: str, username: str, token: str | None = None) -> tuple[int, int, list[int]]:
+    """Fallback REST LOC & commit-hour counter across commits authored by username."""
     additions = 0
     deletions = 0
+    hours = [0] * 24
     page = 1
     author = urllib.parse.quote(username)
     while True:
@@ -288,10 +401,14 @@ def fetch_repo_loc_rest(name_with_owner: str, username: str, token: str | None =
             stats = detail.get("stats") or {}
             additions += int(stats.get("additions", 0))
             deletions += int(stats.get("deletions", 0))
+            date_str = ((entry.get("commit") or {}).get("author") or {}).get("date")
+            hr = manila_hour(date_str)
+            if hr is not None:
+                hours[hr] += 1
         if len(commits) < 100:
             break
         page += 1
-    return additions, deletions
+    return additions, deletions, hours
 
 
 def repo_key(name: str) -> str:
@@ -306,7 +423,7 @@ def display_label(name: str, is_private: bool | None) -> str:
 
 def fetch_repo_loc(
     token: str | None, name_with_owner: str, user_id: str | None, username: str, label: str
-) -> tuple[int, int] | None:
+) -> tuple[int, int, list[int]] | None:
     """Try GraphQL first, falling back cleanly to REST if scoped out."""
     if token and user_id:
         try:
@@ -323,7 +440,7 @@ def fetch_repo_loc(
             return fetch_repo_loc_rest(name_with_owner, username, token=auth)
         except RuntimeError as exc:
             if "HTTP 409" in str(exc):
-                return 0, 0
+                return 0, 0, [0] * 24
             if "HTTP 403" in str(exc) and auth is not None:
                 continue
             print(f"Skipping LOC for {label}: {exc}")
@@ -342,10 +459,11 @@ def save_cache(cache: dict) -> None:
     CACHE_FILE.write_text(json.dumps(cache, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def compute_loc(token: str | None, repos: list[dict], user_id: str | None, username: str) -> tuple[int, int, bool]:
-    """Compute cached total additions and deletions across accessible repositories."""
+def compute_loc_and_hours(
+    token: str | None, repos: list[dict], user_id: str | None, username: str
+) -> tuple[int, int, list[int], bool]:
+    """Compute cached additions, deletions, and Asia/Manila commit-hour distribution."""
     cache = load_cache()
-    # Scrub any legacy plaintext owner/repo keys from public cache
     legacy_keys = [k for k in cache if "/" in k]
     dirty = bool(legacy_keys)
     for k in legacy_keys:
@@ -353,6 +471,7 @@ def compute_loc(token: str | None, repos: list[dict], user_id: str | None, usern
 
     total_add = 0
     total_del = 0
+    total_hours = [0] * 24
     partial = False
 
     for repo in repos:
@@ -367,24 +486,26 @@ def compute_loc(token: str | None, repos: list[dict], user_id: str | None, usern
         stamp = f"c:{commit_total}" if commit_total > 0 else f"p:{pushed_at}"
 
         cached = cache.get(key)
-        if cached and cached.get("stamp") == stamp and (commit_total > 0 or pushed_at):
-            add, dele = cached["additions"], cached["deletions"]
+        if cached and cached.get("stamp") == stamp and "hours" in cached and (commit_total > 0 or pushed_at):
+            add, dele, hrs = cached["additions"], cached["deletions"], cached["hours"]
         else:
             res = fetch_repo_loc(token, name, user_id, username, label)
             if res is None:
                 partial = True
                 continue
-            add, dele = res
+            add, dele, hrs = res
             if commit_total > 0 or pushed_at or (add == 0 and dele == 0):
-                cache[key] = {"stamp": stamp, "additions": add, "deletions": dele}
+                cache[key] = {"stamp": stamp, "additions": add, "deletions": dele, "hours": hrs}
                 dirty = True
-        print(f"LOC {label}: +{add:,} / -{dele:,}")
+        print(f"LOC {label}: +{add:,} / -{dele:,} ({sum(hrs)} commits)")
         total_add += add
         total_del += dele
+        for i in range(24):
+            total_hours[i] += int(hrs[i])
 
     if dirty:
         save_cache(cache)
-    return total_add, total_del, partial
+    return total_add, total_del, total_hours, partial
 
 
 def set_tspan(root: ET.Element, element_id: str, text: str) -> None:
@@ -400,7 +521,7 @@ def justify_dots(root: ET.Element, dots_id: str, value_id: str, value: str, max_
     set_tspan(root, dots_id, " " + ("." * dots_count) + " ")
 
 
-def update_svg(path: pathlib.Path, stats: dict[str, str | int]) -> None:
+def update_neofetch_svg(path: pathlib.Path, stats: dict[str, str | int]) -> None:
     tree = ET.parse(path)
     root = tree.getroot()
 
@@ -426,6 +547,137 @@ def update_svg(path: pathlib.Path, stats: dict[str, str | int]) -> None:
     tree.write(path, encoding="utf-8", xml_declaration=True)
 
 
+def render_streak_svg(total_contrib: int, streak: dict[str, str | int]) -> str:
+    """Render a 495x220 Tokyo Night GitHub Streak SVG directly from live calendar data."""
+    total_str = html.escape(f"{total_contrib:,}")
+    since_str = html.escape(str(streak["since_label"]))
+    curr_len = html.escape(f"{int(streak['curr_len']):,}")
+    curr_range = html.escape(str(streak["curr_range"]))
+    long_len = html.escape(f"{int(streak['long_len']):,}")
+    long_range = html.escape(str(streak["long_range"]))
+
+    return f'''<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 495 220" width="495" height="220" role="img" aria-label="GitHub Contribution Streak">
+  <style>
+    .sans {{ font-family: "Segoe UI", ui-sans-serif, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; }}
+  </style>
+  <rect x="1" y="1" width="493" height="218" rx="10" fill="#1A1B27" stroke="#292E42" stroke-width="1.5"/>
+
+  <!-- Column Dividers -->
+  <line x1="165" y1="30" x2="165" y2="190" stroke="#292E42" stroke-width="1"/>
+  <line x1="330" y1="30" x2="330" y2="190" stroke="#292E42" stroke-width="1"/>
+
+  <!-- Total Contributions -->
+  <g>
+    <text x="82.5" y="92" text-anchor="middle" class="sans" font-size="30" font-weight="700" fill="#C0CAF5">{total_str}</text>
+    <text x="82.5" y="128" text-anchor="middle" class="sans" font-size="13.5" font-weight="600" fill="#A9B1D6">Total Contributions</text>
+    <text x="82.5" y="156" text-anchor="middle" class="sans" font-size="11.5" fill="#70A5FD">{since_str}</text>
+  </g>
+
+  <!-- Current Streak Ring & Flame -->
+  <g>
+    <circle cx="247.5" cy="78" r="37" fill="none" stroke="#70A5FD" stroke-width="4.5"/>
+    <circle cx="247.5" cy="41" r="11" fill="#1A1B27"/>
+    <path d="M247.5 29c-2.6 3.5-6 6.4-6 10.2 0 3.4 2.7 6.1 6 6.1s6-2.7 6-6.1c0-3.8-3.4-6.7-6-10.2zm0 13.7c-1.5 0-2.7-1.2-2.7-2.7 0-1.6 1.4-2.9 2.7-4.7 1.3 1.8 2.7 3.1 2.7 4.7 0 1.5-1.2 2.7-2.7 2.7z" fill="#BF91F3"/>
+    <text x="247.5" y="90" text-anchor="middle" class="sans" font-size="30" font-weight="700" fill="#C0CAF5">{curr_len}</text>
+    <text x="247.5" y="140" text-anchor="middle" class="sans" font-size="14" font-weight="700" fill="#70A5FD">Current Streak</text>
+    <text x="247.5" y="164" text-anchor="middle" class="sans" font-size="11.5" fill="#7982A9">{curr_range}</text>
+  </g>
+
+  <!-- Longest Streak -->
+  <g>
+    <text x="412.5" y="92" text-anchor="middle" class="sans" font-size="30" font-weight="700" fill="#C0CAF5">{long_len}</text>
+    <text x="412.5" y="128" text-anchor="middle" class="sans" font-size="13.5" font-weight="600" fill="#A9B1D6">Longest Streak</text>
+    <text x="412.5" y="156" text-anchor="middle" class="sans" font-size="11.5" fill="#70A5FD">{long_range}</text>
+  </g>
+</svg>
+'''
+
+
+def nice_tick(raw_max: int) -> int:
+    """Choose a clean integer Y-axis step so 4 grid intervals remain exact."""
+    target = max(1, math.ceil(raw_max / 4))
+    for cand in (1, 2, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150, 200, 250, 500):
+        if cand >= target:
+            return cand
+    return ((target + 99) // 100) * 100
+
+
+def render_productive_time_svg(hours: list[int], repo_count: int) -> str:
+    """Render a 495x220 Tokyo Night Asia/Manila hourly commit distribution SVG."""
+    total_commits = sum(hours)
+    raw_max = max(hours) if hours else 0
+    tick = nice_tick(raw_max)
+    y_max = tick * 4
+
+    plot_x = 50.0
+    plot_y = 58.0
+    plot_w = 420.0
+    plot_h = 114.0
+    slot_w = plot_w / 24.0
+    bar_w = 11.5
+    peak_val = max(hours) if hours else 0
+
+    grid_lines = []
+    for i in range(5):
+        frac = i / 4.0
+        gy = plot_y + plot_h * (1.0 - frac)
+        val = tick * i
+        grid_lines.append(
+            f'<line x1="{plot_x:.1f}" y1="{gy:.1f}" x2="{plot_x + plot_w:.1f}" y2="{gy:.1f}" '
+            f'stroke="#{"38BDAE" if i == 0 else "24283B"}" stroke-width="{"1.2" if i == 0 else "1"}"/>'
+            f'<text x="{plot_x - 8:.1f}" y="{gy + 3.5:.1f}" text-anchor="end" class="mono" font-size="10.5" fill="#38BDAE">{val}</text>'
+        )
+
+    bars = []
+    for hr in range(24):
+        cnt = hours[hr]
+        bh = (cnt / y_max) * plot_h if y_max > 0 else 0.0
+        if cnt > 0 and bh < 3.0:
+            bh = 3.0
+        bx = plot_x + hr * slot_w + (slot_w - bar_w) / 2.0
+        by = plot_y + plot_h - bh
+        fill = "#38BDAE" if (cnt > 0 and cnt == peak_val) else "#BF91F3"
+        if cnt > 0:
+            bars.append(
+                f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bar_w:.1f}" height="{bh:.1f}" '
+                f'rx="2.5" fill="{fill}" opacity="0.92"><title>{hr:02d}:00 — {cnt} commits</title></rect>'
+            )
+
+    x_labels = []
+    for hr in (0, 6, 12, 18, 23):
+        lx = plot_x + hr * slot_w + slot_w / 2.0
+        x_labels.append(
+            f'<line x1="{lx:.1f}" y1="{plot_y + plot_h:.1f}" x2="{lx:.1f}" y2="{plot_y + plot_h + 4:.1f}" stroke="#38BDAE" stroke-width="1"/>'
+            f'<text x="{lx:.1f}" y="{plot_y + plot_h + 16:.1f}" text-anchor="middle" class="mono" font-size="10.5" fill="#38BDAE">{hr:02d}</text>'
+        )
+
+    subtitle = html.escape(f"{total_commits:,} commits · {repo_count} repos")
+    return f'''<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 495 220" width="495" height="220" role="img" aria-label="Commits by Hour Asia/Manila">
+  <style>
+    .sans {{ font-family: "Segoe UI", ui-sans-serif, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; }}
+    .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
+  </style>
+  <rect x="1" y="1" width="493" height="218" rx="10" fill="#1A1B27" stroke="#292E42" stroke-width="1.5"/>
+
+  <text x="24" y="34" class="sans" font-size="18" font-weight="700" fill="#70A5FD">Commits (Asia/Manila)</text>
+  <text x="470" y="33" text-anchor="end" class="mono" font-size="11" fill="#38BDAE">{subtitle}</text>
+
+  <!-- Y Axis & Grid -->
+  <line x1="{plot_x:.1f}" y1="{plot_y:.1f}" x2="{plot_x:.1f}" y2="{plot_y + plot_h:.1f}" stroke="#38BDAE" stroke-width="1.2"/>
+  {''.join(grid_lines)}
+
+  <!-- Bars -->
+  {''.join(bars)}
+
+  <!-- X Axis Ticks -->
+  {''.join(x_labels)}
+  <text x="470" y="207" text-anchor="end" class="mono" font-size="10" fill="#7982A9">hour of day (UTC+08:00)</text>
+</svg>
+'''
+
+
 def main() -> None:
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if not token:
@@ -445,8 +697,8 @@ def main() -> None:
     priv_count = sum(1 for r in owned_repos if r.get("isPrivate"))
     print(f"Owned repositories: {len(owned_repos)} ({len(owned_repos) - priv_count} public, {priv_count} private)")
 
-    commits = fetch_total_contributions(token, username, user["createdAt"], use_viewer)
-    loc_add, loc_del, loc_partial = compute_loc(token, all_repos, user["id"], username)
+    commits, streak = fetch_contribution_calendar(token, username, user["createdAt"], use_viewer)
+    loc_add, loc_del, total_hours, loc_partial = compute_loc_and_hours(token, all_repos, user["id"], username)
     if owned_scoped or all_scoped:
         print("::notice::Running with repo-scoped token (public fallback). Ensure PROFILE_TOKEN has All repositories access.")
 
@@ -463,10 +715,15 @@ def main() -> None:
         "loc_partial": loc_partial,
     }
 
-    for svg_path in SVG_FILES:
+    for svg_path in NEOFETCH_SVGS:
         if svg_path.exists():
-            update_svg(svg_path, stats)
-    print(f"Updated neofetch SVGs for {username}: {stats}")
+            update_neofetch_svg(svg_path, stats)
+
+    STREAK_SVG.write_text(render_streak_svg(commits, streak), encoding="utf-8")
+    if not loc_partial:
+        PRODUCTIVE_SVG.write_text(render_productive_time_svg(total_hours, len(all_repos)), encoding="utf-8")
+
+    print(f"Updated telemetry SVGs for {username}: {stats}, streak={streak}, total_hourly_commits={sum(total_hours)}")
 
 
 if __name__ == "__main__":
