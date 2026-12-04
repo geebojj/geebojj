@@ -114,8 +114,8 @@ def fetch_total_contributions(token: str, username: str, created_iso: str) -> in
     return total
 
 
-def fetch_repositories(token: str, username: str, affiliations: list[str]) -> list[dict]:
-    """Paginate repositories by affiliation with commit count and star total."""
+def fetch_repositories(token: str, username: str, affiliations: list[str]) -> tuple[list[dict], bool]:
+    """Paginate repositories via GraphQL, falling back to public REST if GITHUB_TOKEN is repo-scoped."""
     query = """
     query($login: String!, $affiliations: [RepositoryAffiliation!], $cursor: String) {
       user(login: $login) {
@@ -137,17 +137,43 @@ def fetch_repositories(token: str, username: str, affiliations: list[str]) -> li
     }"""
     nodes: list[dict] = []
     cursor = None
-    while True:
-        page = graphql(
-            token,
-            query,
-            {"login": username, "affiliations": affiliations, "cursor": cursor},
-        )["user"]["repositories"]
-        nodes.extend(page["nodes"])
-        if not page["pageInfo"]["hasNextPage"]:
-            break
-        cursor = page["pageInfo"]["endCursor"]
-    return nodes
+    try:
+        while True:
+            page = graphql(
+                token,
+                query,
+                {"login": username, "affiliations": affiliations, "cursor": cursor},
+            )["user"]["repositories"]
+            nodes.extend(page["nodes"])
+            if not page["pageInfo"]["hasNextPage"]:
+                break
+            cursor = page["pageInfo"]["endCursor"]
+        return nodes, False
+    except RuntimeError as exc:
+        msg = str(exc)
+        if "Resource not accessible" not in msg and "HTTP 403" not in msg:
+            raise
+        print(f"GraphQL repositories scoped out ({affiliations}); using public REST fallback")
+        if affiliations != ["OWNER"]:
+            return [], True
+        rest_repos: list[dict] = []
+        page_num = 1
+        while True:
+            batch = http_json(f"{REST_API}/users/{urllib.parse.quote(username)}/repos?per_page=100&page={page_num}")
+            if not batch:
+                break
+            for r in batch:
+                rest_repos.append(
+                    {
+                        "nameWithOwner": r["full_name"],
+                        "stargazers": {"totalCount": int(r.get("stargazers_count", 0))},
+                        "defaultBranchRef": None,
+                    }
+                )
+            if len(batch) < 100:
+                break
+            page_num += 1
+        return rest_repos, True
 
 
 def fetch_repo_loc_graphql(token: str, name_with_owner: str, user_id: str) -> tuple[int, int]:
@@ -274,6 +300,7 @@ def compute_loc(token: str | None, repos: list[dict], user_id: str | None, usern
             if commit_total > 0 or (add == 0 and dele == 0):
                 cache[name] = {"totalCount": commit_total, "additions": add, "deletions": dele}
                 dirty = True
+        print(f"LOC {name}: +{add:,} / -{dele:,}")
         total_add += add
         total_del += dele
 
@@ -329,10 +356,14 @@ def main() -> None:
     username = os.environ.get("USER_NAME", "geebojj")
 
     user = fetch_user_overview(token, username)
-    owned_repos = fetch_repositories(token, username, ["OWNER"])
-    all_repos = fetch_repositories(token, username, ["OWNER", "COLLABORATOR", "ORGANIZATION_MEMBER"])
+    owned_repos, owned_scoped = fetch_repositories(token, username, ["OWNER"])
+    all_repos, all_scoped = fetch_repositories(token, username, ["OWNER", "COLLABORATOR", "ORGANIZATION_MEMBER"])
+    if not all_repos and owned_repos:
+        all_repos = owned_repos
     commits = fetch_total_contributions(token, username, user["createdAt"])
     loc_add, loc_del, loc_partial = compute_loc(token, all_repos, user["id"], username)
+    if owned_scoped or all_scoped:
+        print("::notice::Running with repo-scoped GITHUB_TOKEN (public repos only). Add PROFILE_TOKEN secret to count private repos & private LOC.")
 
     stats = {
         "uptime": format_uptime(user["createdAt"]),
