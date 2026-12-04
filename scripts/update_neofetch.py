@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 import datetime as dt
+import hashlib
 import json
 import os
 import pathlib
@@ -144,6 +145,7 @@ def fetch_repositories_rest(token: str, username: str, affiliations: list[str]) 
                     {
                         "nameWithOwner": r["full_name"],
                         "isPrivate": bool(r.get("private", False)),
+                        "pushedAt": r.get("pushed_at", ""),
                         "stargazers": {"totalCount": int(r.get("stargazers_count", 0))},
                         "defaultBranchRef": None,
                     }
@@ -170,6 +172,7 @@ def fetch_repositories_rest(token: str, username: str, affiliations: list[str]) 
                 {
                     "nameWithOwner": r["full_name"],
                     "isPrivate": False,
+                    "pushedAt": r.get("pushed_at", ""),
                     "stargazers": {"totalCount": int(r.get("stargazers_count", 0))},
                     "defaultBranchRef": None,
                 }
@@ -192,6 +195,7 @@ def fetch_repositories(token: str, username: str, affiliations: list[str], use_v
           nodes {{
             nameWithOwner
             isPrivate
+            pushedAt
             stargazers {{ totalCount }}
             defaultBranchRef {{
               target {{
@@ -290,7 +294,19 @@ def fetch_repo_loc_rest(name_with_owner: str, username: str, token: str | None =
     return additions, deletions
 
 
-def fetch_repo_loc(token: str | None, name_with_owner: str, user_id: str | None, username: str) -> tuple[int, int] | None:
+def repo_key(name: str) -> str:
+    """Return a non-reversible SHA-256 key so private repo names never enter public cache files."""
+    return hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
+
+
+def display_label(name: str, is_private: bool | None) -> str:
+    """Mask private repo names in public GitHub Actions logs."""
+    return f"[private:{repo_key(name)[:8]}]" if is_private else name
+
+
+def fetch_repo_loc(
+    token: str | None, name_with_owner: str, user_id: str | None, username: str, label: str
+) -> tuple[int, int] | None:
     """Try GraphQL first, falling back cleanly to REST if scoped out."""
     if token and user_id:
         try:
@@ -299,7 +315,7 @@ def fetch_repo_loc(token: str | None, name_with_owner: str, user_id: str | None,
             msg = str(exc)
             if "Resource not accessible" not in msg and "HTTP 403" not in msg and "Could not resolve" not in msg:
                 raise
-            print(f"GraphQL scoped out for {name_with_owner}; trying REST fallback")
+            print(f"GraphQL scoped out for {label}; trying REST fallback")
 
     candidates = (token, None) if token else (None,)
     for auth in candidates:
@@ -310,7 +326,7 @@ def fetch_repo_loc(token: str | None, name_with_owner: str, user_id: str | None,
                 return 0, 0
             if "HTTP 403" in str(exc) and auth is not None:
                 continue
-            print(f"Skipping LOC for {name_with_owner}: {exc}")
+            print(f"Skipping LOC for {label}: {exc}")
             return None
     return None
 
@@ -329,28 +345,40 @@ def save_cache(cache: dict) -> None:
 def compute_loc(token: str | None, repos: list[dict], user_id: str | None, username: str) -> tuple[int, int, bool]:
     """Compute cached total additions and deletions across accessible repositories."""
     cache = load_cache()
+    # Scrub any legacy plaintext owner/repo keys from public cache
+    legacy_keys = [k for k in cache if "/" in k]
+    dirty = bool(legacy_keys)
+    for k in legacy_keys:
+        del cache[k]
+
     total_add = 0
     total_del = 0
-    dirty = False
     partial = False
 
     for repo in repos:
         name = repo["nameWithOwner"]
+        is_private = repo.get("isPrivate")
+        label = display_label(name, is_private)
+        key = repo_key(name)
+
         branch = repo.get("defaultBranchRef")
         commit_total = branch["target"]["history"]["totalCount"] if branch and branch.get("target") else 0
-        cached = cache.get(name)
-        if cached and cached.get("totalCount") == commit_total and commit_total > 0:
+        pushed_at = repo.get("pushedAt", "")
+        stamp = f"c:{commit_total}" if commit_total > 0 else f"p:{pushed_at}"
+
+        cached = cache.get(key)
+        if cached and cached.get("stamp") == stamp and (commit_total > 0 or pushed_at):
             add, dele = cached["additions"], cached["deletions"]
         else:
-            res = fetch_repo_loc(token, name, user_id, username)
+            res = fetch_repo_loc(token, name, user_id, username, label)
             if res is None:
                 partial = True
                 continue
             add, dele = res
-            if commit_total > 0 or (add == 0 and dele == 0):
-                cache[name] = {"totalCount": commit_total, "additions": add, "deletions": dele}
+            if commit_total > 0 or pushed_at or (add == 0 and dele == 0):
+                cache[key] = {"stamp": stamp, "additions": add, "deletions": dele}
                 dirty = True
-        print(f"LOC {name} (private={repo.get('isPrivate')}): +{add:,} / -{dele:,}")
+        print(f"LOC {label}: +{add:,} / -{dele:,}")
         total_add += add
         total_del += dele
 
